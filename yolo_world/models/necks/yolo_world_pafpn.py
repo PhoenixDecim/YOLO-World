@@ -12,40 +12,109 @@ from mmyolo.models.utils import make_divisible, make_round
 from mmyolo.models.necks.yolov8_pafpn import YOLOv8PAFPN
 
 
+class AdapterLayer(nn.Module):
+    def __init__(self, channels, factor=0.25):
+        super().__init__()
+        hidden_dim = max(1, int(channels * factor))
+        self.adapter = nn.Sequential(
+            nn.Conv2d(channels, hidden_dim, kernel_size=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_dim, channels, kernel_size=1),
+        )
+
+    def forward(self, x):
+        return x + self.adapter(x)
+
+
 @MODELS.register_module()
 class YOLOWorldPAFPN(YOLOv8PAFPN):
     """Path Aggregation Network used in YOLO World
     Following YOLOv8 PAFPN, including text to image fusion
     """
-    def __init__(self,
-                 in_channels: List[int],
-                 out_channels: Union[List[int], int],
-                 guide_channels: int,
-                 embed_channels: List[int],
-                 num_heads: List[int],
-                 deepen_factor: float = 1.0,
-                 widen_factor: float = 1.0,
-                 num_csp_blocks: int = 3,
-                 freeze_all: bool = False,
-                 block_cfg: ConfigType = dict(type='CSPLayerWithTwoConv'),
-                 norm_cfg: ConfigType = dict(type='BN',
-                                             momentum=0.03,
-                                             eps=0.001),
-                 act_cfg: ConfigType = dict(type='SiLU', inplace=True),
-                 init_cfg: OptMultiConfig = None) -> None:
+
+    def __init__(
+        self,
+        in_channels: List[int],
+        out_channels: Union[List[int], int],
+        guide_channels: int,
+        embed_channels: List[int],
+        num_heads: List[int],
+        use_fusion_adapters: bool = True,
+        use_head_adapters: bool = True,
+        fusion_adapter_factor: float = 0.5,
+        head_adapter_factor: float = 2.0,
+        deepen_factor: float = 1.0,
+        widen_factor: float = 1.0,
+        num_csp_blocks: int = 3,
+        freeze_all: bool = False,
+        block_cfg: ConfigType = dict(type="CSPLayerWithTwoConv"),
+        norm_cfg: ConfigType = dict(type="BN", momentum=0.03, eps=0.001),
+        act_cfg: ConfigType = dict(type="SiLU", inplace=True),
+        init_cfg: OptMultiConfig = None,
+    ) -> None:
         self.guide_channels = guide_channels
         self.embed_channels = embed_channels
         self.num_heads = num_heads
         self.block_cfg = block_cfg
-        super().__init__(in_channels=in_channels,
-                         out_channels=out_channels,
-                         deepen_factor=deepen_factor,
-                         widen_factor=widen_factor,
-                         num_csp_blocks=num_csp_blocks,
-                         freeze_all=freeze_all,
-                         norm_cfg=norm_cfg,
-                         act_cfg=act_cfg,
-                         init_cfg=init_cfg)
+        self.use_fusion_adapters = use_fusion_adapters
+        self.use_head_adapters = use_head_adapters
+        super().__init__(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            deepen_factor=deepen_factor,
+            widen_factor=widen_factor,
+            num_csp_blocks=num_csp_blocks,
+            freeze_all=freeze_all,
+            norm_cfg=norm_cfg,
+            act_cfg=act_cfg,
+            init_cfg=init_cfg,
+        )
+        self.num_outs = len(self.out_channels)
+        if self.use_fusion_adapters:
+            td_in_chs = self.get_td_adapter_in_channels()
+            print("TD adapter input channels:", td_in_chs)
+            self.td_adapters = nn.ModuleList(
+                [AdapterLayer(ch, fusion_adapter_factor) for ch in td_in_chs]
+            )
+            bu_in_chs = self.get_bu_adapter_in_channels()
+            print("BU adapter input channels:", bu_in_chs)
+            self.bu_adapters = nn.ModuleList(
+                [AdapterLayer(ch, fusion_adapter_factor) for ch in bu_in_chs]
+            )
+        if self.use_head_adapters:
+            self.head_adapters = nn.ModuleList(
+                [
+                    AdapterLayer(
+                        make_divisible(c, self.widen_factor), head_adapter_factor
+                    )
+                    for c in self.out_channels
+                ]
+            )
+
+    def get_td_adapter_in_channels(self):
+        """Get the output channels for each top-down layer
+
+        Returns:
+            list: channels in the top-down layers
+        """
+        channels = []
+        for idx in range(1, len(self.in_channels)):
+            # top_down layer out_channels at idx-1 (per your build_top_down_layer)
+            ch = make_divisible(self.out_channels[idx - 1], self.widen_factor)
+            channels.append(ch)
+        return channels
+
+    def get_bu_adapter_in_channels(self):
+        """Get the output channels for each bottom-up layer
+
+        Returns:
+            list: channels in the bottom-up layers
+        """
+        channels = []
+        for idx in range(len(self.in_channels) - 1):
+            ch = make_divisible(self.out_channels[idx + 1], self.widen_factor)
+            channels.append(ch)
+        return channels
 
     def build_top_down_layer(self, idx: int) -> nn.Module:
         """build top down layer.
@@ -58,21 +127,25 @@ class YOLOWorldPAFPN(YOLOv8PAFPN):
         """
         block_cfg = copy.deepcopy(self.block_cfg)
         block_cfg.update(
-            dict(in_channels=make_divisible(
-                (self.in_channels[idx - 1] + self.in_channels[idx]),
-                self.widen_factor),
-                 out_channels=make_divisible(self.out_channels[idx - 1],
-                                             self.widen_factor),
-                 guide_channels=self.guide_channels,
-                 embed_channels=make_round(self.embed_channels[idx - 1],
-                                           self.widen_factor),
-                 num_heads=make_round(self.num_heads[idx - 1],
-                                      self.widen_factor),
-                 num_blocks=make_round(self.num_csp_blocks,
-                                       self.deepen_factor),
-                 add_identity=False,
-                 norm_cfg=self.norm_cfg,
-                 act_cfg=self.act_cfg))
+            dict(
+                in_channels=make_divisible(
+                    (self.in_channels[idx - 1] + self.in_channels[idx]),
+                    self.widen_factor,
+                ),
+                out_channels=make_divisible(
+                    self.out_channels[idx - 1], self.widen_factor
+                ),
+                guide_channels=self.guide_channels,
+                embed_channels=make_round(
+                    self.embed_channels[idx - 1], self.widen_factor
+                ),
+                num_heads=make_round(self.num_heads[idx - 1], self.widen_factor),
+                num_blocks=make_round(self.num_csp_blocks, self.deepen_factor),
+                add_identity=False,
+                norm_cfg=self.norm_cfg,
+                act_cfg=self.act_cfg,
+            )
+        )
         return MODELS.build(block_cfg)
 
     def build_bottom_up_layer(self, idx: int) -> nn.Module:
@@ -86,21 +159,25 @@ class YOLOWorldPAFPN(YOLOv8PAFPN):
         """
         block_cfg = copy.deepcopy(self.block_cfg)
         block_cfg.update(
-            dict(in_channels=make_divisible(
-                (self.out_channels[idx] + self.out_channels[idx + 1]),
-                self.widen_factor),
-                 out_channels=make_divisible(self.out_channels[idx + 1],
-                                             self.widen_factor),
-                 guide_channels=self.guide_channels,
-                 embed_channels=make_round(self.embed_channels[idx + 1],
-                                           self.widen_factor),
-                 num_heads=make_round(self.num_heads[idx + 1],
-                                      self.widen_factor),
-                 num_blocks=make_round(self.num_csp_blocks,
-                                       self.deepen_factor),
-                 add_identity=False,
-                 norm_cfg=self.norm_cfg,
-                 act_cfg=self.act_cfg))
+            dict(
+                in_channels=make_divisible(
+                    (self.out_channels[idx] + self.out_channels[idx + 1]),
+                    self.widen_factor,
+                ),
+                out_channels=make_divisible(
+                    self.out_channels[idx + 1], self.widen_factor
+                ),
+                guide_channels=self.guide_channels,
+                embed_channels=make_round(
+                    self.embed_channels[idx + 1], self.widen_factor
+                ),
+                num_heads=make_round(self.num_heads[idx + 1], self.widen_factor),
+                num_blocks=make_round(self.num_csp_blocks, self.deepen_factor),
+                add_identity=False,
+                norm_cfg=self.norm_cfg,
+                act_cfg=self.act_cfg,
+            )
+        )
         return MODELS.build(block_cfg)
 
     def forward(self, img_feats: List[Tensor], txt_feats: Tensor = None) -> tuple:
@@ -118,14 +195,19 @@ class YOLOWorldPAFPN(YOLOv8PAFPN):
         for idx in range(len(self.in_channels) - 1, 0, -1):
             feat_high = inner_outs[0]
             feat_low = reduce_outs[idx - 1]
-            upsample_feat = self.upsample_layers[len(self.in_channels) - 1 -
-                                                 idx](feat_high)
+            upsample_feat = self.upsample_layers[len(self.in_channels) - 1 - idx](
+                feat_high
+            )
             if self.upsample_feats_cat_first:
                 top_down_layer_inputs = torch.cat([upsample_feat, feat_low], 1)
             else:
                 top_down_layer_inputs = torch.cat([feat_low, upsample_feat], 1)
             inner_out = self.top_down_layers[len(self.in_channels) - 1 - idx](
-                top_down_layer_inputs, txt_feats)
+                top_down_layer_inputs, txt_feats
+            )
+            if self.use_fusion_adapters:
+                # inner_out = self.td_adapters[len(self.in_channels) - 1 - idx](inner_out)
+                inner_out = self.td_adapters[idx - 1](inner_out)
             inner_outs.insert(0, inner_out)
 
         # bottom-up path
@@ -134,14 +216,20 @@ class YOLOWorldPAFPN(YOLOv8PAFPN):
             feat_low = outs[-1]
             feat_high = inner_outs[idx + 1]
             downsample_feat = self.downsample_layers[idx](feat_low)
-            out = self.bottom_up_layers[idx](torch.cat(
-                [downsample_feat, feat_high], 1), txt_feats)
+            out = self.bottom_up_layers[idx](
+                torch.cat([downsample_feat, feat_high], 1), txt_feats
+            )
+            if self.use_fusion_adapters:
+                out = self.bu_adapters[idx](out)
             outs.append(out)
 
         # out_layers
         results = []
         for idx in range(len(self.in_channels)):
-            results.append(self.out_layers[idx](outs[idx]))
+            out_feat = outs[idx]
+            if self.use_head_adapters:
+                out_feat = self.head_adapters[idx](out_feat)
+            results.append(self.out_layers[idx](out_feat))
 
         return tuple(results)
 
@@ -149,47 +237,52 @@ class YOLOWorldPAFPN(YOLOv8PAFPN):
 @MODELS.register_module()
 class YOLOWorldDualPAFPN(YOLOWorldPAFPN):
     """Path Aggregation Network used in YOLO World v8."""
-    def __init__(self,
-                 in_channels: List[int],
-                 out_channels: Union[List[int], int],
-                 guide_channels: int,
-                 embed_channels: List[int],
-                 num_heads: List[int],
-                 deepen_factor: float = 1.0,
-                 widen_factor: float = 1.0,
-                 num_csp_blocks: int = 3,
-                 freeze_all: bool = False,
-                 text_enhancder: ConfigType = dict(
-                     type='ImagePoolingAttentionModule',
-                     embed_channels=256,
-                     num_heads=8,
-                     pool_size=3),
-                 block_cfg: ConfigType = dict(type='CSPLayerWithTwoConv'),
-                 norm_cfg: ConfigType = dict(type='BN',
-                                             momentum=0.03,
-                                             eps=0.001),
-                 act_cfg: ConfigType = dict(type='SiLU', inplace=True),
-                 init_cfg: OptMultiConfig = None) -> None:
-        super().__init__(in_channels=in_channels,
-                         out_channels=out_channels,
-                         guide_channels=guide_channels,
-                         embed_channels=embed_channels,
-                         num_heads=num_heads,
-                         deepen_factor=deepen_factor,
-                         widen_factor=widen_factor,
-                         num_csp_blocks=num_csp_blocks,
-                         freeze_all=freeze_all,
-                         block_cfg=block_cfg,
-                         norm_cfg=norm_cfg,
-                         act_cfg=act_cfg,
-                         init_cfg=init_cfg)
+
+    def __init__(
+        self,
+        in_channels: List[int],
+        out_channels: Union[List[int], int],
+        guide_channels: int,
+        embed_channels: List[int],
+        num_heads: List[int],
+        deepen_factor: float = 1.0,
+        widen_factor: float = 1.0,
+        num_csp_blocks: int = 3,
+        freeze_all: bool = False,
+        text_enhancder: ConfigType = dict(
+            type="ImagePoolingAttentionModule",
+            embed_channels=256,
+            num_heads=8,
+            pool_size=3,
+        ),
+        block_cfg: ConfigType = dict(type="CSPLayerWithTwoConv"),
+        norm_cfg: ConfigType = dict(type="BN", momentum=0.03, eps=0.001),
+        act_cfg: ConfigType = dict(type="SiLU", inplace=True),
+        init_cfg: OptMultiConfig = None,
+    ) -> None:
+        super().__init__(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            guide_channels=guide_channels,
+            embed_channels=embed_channels,
+            num_heads=num_heads,
+            deepen_factor=deepen_factor,
+            widen_factor=widen_factor,
+            num_csp_blocks=num_csp_blocks,
+            freeze_all=freeze_all,
+            block_cfg=block_cfg,
+            norm_cfg=norm_cfg,
+            act_cfg=act_cfg,
+            init_cfg=init_cfg,
+        )
 
         text_enhancder.update(
             dict(
                 image_channels=[int(x * widen_factor) for x in out_channels],
                 text_channels=guide_channels,
                 num_feats=len(out_channels),
-            ))
+            )
+        )
         print(text_enhancder)
         self.text_enhancer = MODELS.build(text_enhancder)
 
@@ -206,14 +299,16 @@ class YOLOWorldDualPAFPN(YOLOWorldPAFPN):
         for idx in range(len(self.in_channels) - 1, 0, -1):
             feat_high = inner_outs[0]
             feat_low = reduce_outs[idx - 1]
-            upsample_feat = self.upsample_layers[len(self.in_channels) - 1 -
-                                                 idx](feat_high)
+            upsample_feat = self.upsample_layers[len(self.in_channels) - 1 - idx](
+                feat_high
+            )
             if self.upsample_feats_cat_first:
                 top_down_layer_inputs = torch.cat([upsample_feat, feat_low], 1)
             else:
                 top_down_layer_inputs = torch.cat([feat_low, upsample_feat], 1)
             inner_out = self.top_down_layers[len(self.in_channels) - 1 - idx](
-                top_down_layer_inputs, txt_feats)
+                top_down_layer_inputs, txt_feats
+            )
             inner_outs.insert(0, inner_out)
 
         txt_feats = self.text_enhancer(txt_feats, inner_outs)
@@ -223,8 +318,9 @@ class YOLOWorldDualPAFPN(YOLOWorldPAFPN):
             feat_low = outs[-1]
             feat_high = inner_outs[idx + 1]
             downsample_feat = self.downsample_layers[idx](feat_low)
-            out = self.bottom_up_layers[idx](torch.cat(
-                [downsample_feat, feat_high], 1), txt_feats)
+            out = self.bottom_up_layers[idx](
+                torch.cat([downsample_feat, feat_high], 1), txt_feats
+            )
             outs.append(out)
 
         # out_layers

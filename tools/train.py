@@ -10,6 +10,7 @@ from mmengine.runner import Runner
 from mmyolo.registry import RUNNERS
 from mmyolo.utils import is_metainfo_lower
 
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Train a detector")
@@ -121,6 +122,9 @@ def main():
     print("Params List")
     for name, param in model.named_parameters():
         print(name, param.requires_grad)
+    num_trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"\nTotal number of trainable parameters: {num_trainable_params}")
+
 
     # start training
     runner.train()

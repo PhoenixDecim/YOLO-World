@@ -52,5 +52,5 @@ COPY . /yolo
 WORKDIR /yolo
 
 # Package dependencies
-RUN pip3 install ./third_party/mmyolo \
+RUN pip install "safetensors<0.4.0" && pip3 install -e ./third_party/mmyolo \
     && pip3 install -e .

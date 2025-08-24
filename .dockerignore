@@ -1,2 +1,6 @@
 docs
 Dockerfile
+work_dirs
+output
+cache
+weights

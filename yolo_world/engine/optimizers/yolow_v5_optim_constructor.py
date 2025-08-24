@@ -1,7 +1,7 @@
 # Copyright (c) Tencent Inc. All rights reserved.
 import logging
 from typing import List, Optional, Union
-
+from collections import Counter
 import torch
 import torch.nn as nn
 from torch.nn import GroupNorm, LayerNorm
@@ -180,7 +180,26 @@ class YOLOWv5OptimizerConstructor(DefaultOptimWrapperConstructor):
             # set param-wise lr and weight decay recursively
             params: List = []
             self.add_params(params, model)
-            optimizer_cfg['params'] = params
+            ids = [id(p) for group in params for p in group['params']]
+            dupes = [pid for pid, count in Counter(ids).items() if count > 1]
+            if dupes:
+                print(f"Found {len(dupes)} duplicate params in optimizer groups.")
+                id_set = set(dupes)
+                for name, param in model.named_parameters():
+                    if id(param) in id_set:
+                        print(f"Duplicated param: {name} ({param.shape})")
+            seen = set()
+            deduped_params = []
+            for group in params:
+                unique = []
+                for p in group['params']:
+                    if id(p) not in seen:
+                        seen.add(id(p))
+                        unique.append(p)
+                if unique:
+                    group['params'] = unique
+                    deduped_params.append(group)
+            optimizer_cfg['params'] = deduped_params
             optimizer = OPTIMIZERS.build(optimizer_cfg)
         optim_wrapper = OPTIM_WRAPPERS.build(
             optim_wrapper_cfg, default_args=dict(optimizer=optimizer))
