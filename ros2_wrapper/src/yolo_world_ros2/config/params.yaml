@@ -1,0 +1,14 @@
+yolo_world_node:
+  ros__parameters:
+    config: "/yolo/configs/custom/loco.py"
+    checkpoint: "/yolo/work_dirs/loco/epoch_80.pth"
+    labels: "small_load_carrier,forklift,pallet,stillage,pallet_truck"
+    device: "cuda:0"
+    threshold: 0.3
+    topk: 100
+    amp: false
+    reparam: false
+    subscribe_topic: "/image_raw"
+    publish_topic: "/detections"
+    publish_overlay: true
+    overlay_topic: "/image_annotated"
