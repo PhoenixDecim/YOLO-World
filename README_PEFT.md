@@ -26,12 +26,12 @@ text_model = CLIPTextModel.from_pretrained(model_name)
 
 ```bash
 # Docker
-docker run --rm -it --gpus all -v ./work_dirs:/yolo/work_dirs -v ./cache/huggingface:/root/.cache/huggingface  -v ./output:/yolo/output -v ./weights:/yolo/weights -v ./data:/yolo/data -v ./configs:/yolo/configs -v ./demo:/yolo/demo  -v /home/phoenixdecim/Documents/loco/LOCO_YW:/yolo/data/LOCO -v /dev/shm:/dev/shm -v ./yolo_world:/yolo/yolo_world -v ./tools:/yolo/tools -v ./third_party/mmyolo:/yolo/third_party/mmyolo  yoloworld:latest
+docker run --rm -it --gpus all -v ./work_dirs:/yolo/work_dirs -v ./cache/huggingface:/root/.cache/huggingface  -v ./output:/yolo/output -v ./weights:/yolo/weights -v ./data:/yolo/data -v ./configs:/yolo/configs -v ./demo:/yolo/demo  -v /home/phoenixdecim/Documents/loco/LOCO_YW:/yolo/data/LOCO -v /dev/shm:/dev/shm -v ./yolo_world:/yolo/yolo_world -v ./tools:/yolo/tools -v ./third_party/mmyolo:/yolo/third_party/mmyolo -v ./ros2_wrapper:/yolo/ros2_wrapper yoloworld:latest
 ```
 
 ```bash
 # Podman
-podman run --rm -it --device nvidia.com/gpu=all -v ./work_dirs:/yolo/work_dirs -v ./cache/huggingface:/root/.cache/huggingface  -v ./output:/yolo/output -v ./weights:/yolo/weights -v ./data:/yolo/data -v ./configs:/yolo/configs -v ./demo:/yolo/demo  -v /home/phoenixdecim/Documents/loco/LOCO_YW:/yolo/data/LOCO -v /dev/shm:/dev/shm -v ./yolo_world:/yolo/yolo_world -v ./tools:/yolo/tools ./third_party/mmyolo:/yolo/third_party/mmyolo yoloworld:latest
+podman run --rm -it --device nvidia.com/gpu=all -v ./work_dirs:/yolo/work_dirs -v ./cache/huggingface:/root/.cache/huggingface  -v ./output:/yolo/output -v ./weights:/yolo/weights -v ./data:/yolo/data -v ./configs:/yolo/configs -v ./demo:/yolo/demo  -v /home/phoenixdecim/Documents/loco/LOCO_YW:/yolo/data/LOCO -v /dev/shm:/dev/shm -v ./yolo_world:/yolo/yolo_world -v ./tools:/yolo/tools ./third_party/mmyolo:/yolo/third_party/mmyolo -v ./ros2_wrapper:/yolo/ros2_wrapper yoloworld:latest
 ```
 
 ## Finetuning on LOCO dataset
